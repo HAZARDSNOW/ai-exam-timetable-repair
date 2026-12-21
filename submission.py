@@ -192,19 +192,104 @@ def _solve_csp(instance, method, config=None):
 # === LOCAL SEARCH & SEQUENCE SECTION (MEMBER 2) ===
 
 
-def evaluate_move(instance, state, exam, new_value, current_metrics):
-    """Update all metrics by checking only the pairs that include exam.
 
-    current_metrics must describe state before the move. See support/API.md.
-    """
-    # TODO (MEMBER 2): Implement incremental metric update.
-    raise NotImplementedError('تابع evaluate_move را در submission.py تکمیل کنید.')
+def evaluate_move(instance, state, exam, new_value, current_metrics):
+
+    domains = build_domains(instance)
+
+    if exam not in state:
+        raise ValueError("Exam does not exist in state.")
+
+    if exam not in domains or new_value not in domains[exam]:
+        raise ValueError("Invalid new value.")
+
+    old_value = state[exam]
+
+    old_conflicts = 0
+    new_conflicts = 0
+
+    for other_exam in state:
+        if other_exam == exam:
+            continue
+
+        old_conflicts += len(
+            pair_conflicts(
+                instance,
+                exam,
+                old_value,
+                other_exam,
+                state[other_exam]
+            )
+        )
+
+        new_conflicts += len(
+            pair_conflicts(
+                instance,
+                exam,
+                new_value,
+                other_exam,
+                state[other_exam]
+            )
+        )
+
+    hard_violations = (
+        current_metrics["hard_violations"]
+        - old_conflicts
+        + new_conflicts
+    )
+
+    original = instance["original_schedule"]
+
+    old_changed = old_value != original[exam]
+    new_changed = new_value != original[exam]
+
+    changed_exams = (
+        current_metrics["changed_exams"]
+        - int(old_changed)
+        + int(new_changed)
+    )
+
+    n = len(state)
+    cost = (n + 1) * hard_violations + changed_exams
+
+    return {
+        "hard_violations": hard_violations,
+        "changed_exams": changed_exams,
+        "cost": cost
+    }
+
 
 
 def hill_step(instance, state):
-    """Return the best strictly improving neighbor, or None if there is none."""
-    # TODO (MEMBER 2): Implement one hill-climbing step.
-    raise NotImplementedError('تابع hill_step را در submission.py تکمیل کنید.')
+    domains = build_domains(instance)
+    current_metrics = evaluate(instance, state)
+
+    best_state = None
+    best_metrics = current_metrics
+
+    for exam in state:
+        for value in domains[exam]:
+            if value == state[exam]:
+                continue
+
+            metrics = evaluate_move(
+                instance, state, exam, value, current_metrics
+            )
+
+            if metrics["cost"] < best_metrics["cost"]:
+                best_state = {
+                    key: list(item) for key, item in state.items()
+                }
+                best_state[exam] = list(value)
+                best_metrics = metrics
+
+    if best_state is None:
+        return None
+
+    return {
+        "state": best_state,
+        "metrics": best_metrics
+    }
 
 
 def choose_neighbor(instance, state, rng):
