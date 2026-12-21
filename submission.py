@@ -10,7 +10,7 @@ from __future__ import annotations
 
 # === MODEL (SHARED) ===
 import math
-
+import random
 
 def build_domains(instance):
     """Return each exam's domain in the required format and order."""
@@ -333,9 +333,257 @@ def accept_move(delta, temperature, u):
     return u < math.exp(-delta / temperature)
 
 def _solve_local(instance, method, config=None):
-    """Run one of the local-search methods."""
-    # TODO (MEMBER 2): Implement hill_climbing and simulated_annealing.
-    raise NotImplementedError('تابع _solve_local را در submission.py تکمیل کنید.')
+    config = config or {}
+
+    seed = config.get("seed", 0)
+    max_evaluations = config.get("max_evaluations", 10000)
+    temperature = config.get("temperature", len(instance["exams"]) + 1)
+    alpha = config.get("alpha", 0.995)
+    min_temperature = config.get("min_temperature", 0.000001)
+    trace_enabled = config.get("trace", False)
+
+    if method not in ("hill_climbing", "simulated_annealing"):
+        raise ValueError("Invalid local search method")
+
+    if type(seed) is not int:
+        raise ValueError("Invalid seed")
+
+    if type(max_evaluations) is not int or max_evaluations <= 0:
+        raise ValueError("Invalid max_evaluations")
+
+    if not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("Invalid temperature")
+
+    if not isinstance(alpha, (int, float)) or not math.isfinite(alpha) or not 0 < alpha < 1:
+        raise ValueError("Invalid alpha")
+
+    if not isinstance(min_temperature, (int, float)) or not math.isfinite(min_temperature) or min_temperature <= 0 or min_temperature >= temperature:
+        raise ValueError("Invalid min_temperature")
+
+    rng = random.Random(seed)
+    domains = build_domains(instance)
+    exam_ids = [exam["id"] for exam in instance["exams"]]
+
+    stats = {
+        "nodes": 0,
+        "backtracks": 0,
+        "constraint_checks": 0,
+        "pruned_values": 0,
+        "objective_evaluations": 0,
+        "accepted_moves": 0,
+        "accepted_worse": 0,
+        "iterations": 0,
+        "ac3_pruned_values": 0
+    }
+
+    trace = []
+
+    if any(not domains[exam] for exam in exam_ids):
+        return {
+            "status": "UNSAT",
+            "assignment": None,
+            "reason": "empty_domain",
+            "metrics": None,
+            "stats": stats,
+            "trace": trace
+        }
+
+    if "initial_assignment" in config:
+        state = {
+            exam: list(value)
+            for exam, value in config["initial_assignment"].items()
+        }
+    else:
+        state = {
+            exam: list(rng.choice(domains[exam]))
+            for exam in exam_ids
+        }
+
+    current_metrics = evaluate(instance, state)
+    stats["objective_evaluations"] = 1
+
+    best_state = {
+        exam: list(value) for exam, value in state.items()
+    }
+    best_metrics = current_metrics.copy()
+
+    if trace_enabled:
+        trace.append({
+            "event": "initial",
+            "state": {
+                exam: list(value) for exam, value in state.items()
+            },
+            "metrics": current_metrics.copy(),
+            "evaluations": 1
+        })
+
+    reason = "zero_cost" if current_metrics["cost"] == 0 else None
+
+    if method == "hill_climbing":
+        while reason is None:
+            neighbors_count = sum(
+                len(domains[exam]) - 1 for exam in exam_ids
+            )
+
+            if neighbors_count == 0:
+                reason = "no_neighbors"
+                break
+
+            if stats["objective_evaluations"] + neighbors_count > max_evaluations:
+                reason = "evaluation_budget"
+                break
+
+            before = {
+                exam: list(value) for exam, value in state.items()
+            }
+
+            candidate_state = None
+            candidate_metrics = None
+
+            for exam in exam_ids:
+                for value in domains[exam]:
+                    if value == state[exam]:
+                        continue
+
+                    metrics = evaluate_move(
+                        instance, state, exam, value, current_metrics
+                    )
+
+                    stats["objective_evaluations"] += 1
+
+                    if candidate_metrics is None or metrics["cost"] < candidate_metrics["cost"]:
+                        candidate_state = {
+                            key: list(item) for key, item in state.items()
+                        }
+                        candidate_state[exam] = list(value)
+                        candidate_metrics = metrics
+
+            stats["iterations"] += 1
+
+            accepted = (
+                candidate_metrics is not None
+                and candidate_metrics["cost"] < current_metrics["cost"]
+            )
+
+            if trace_enabled:
+                trace.append({
+                    "event": "hill_step",
+                    "before": before,
+                    "candidate": candidate_state,
+                    "accepted": accepted,
+                    "evaluations": stats["objective_evaluations"]
+                })
+
+            if not accepted:
+                reason = "local_optimum"
+                break
+
+            state = candidate_state
+            current_metrics = candidate_metrics
+            stats["accepted_moves"] += 1
+
+            if current_metrics["cost"] < best_metrics["cost"]:
+                best_state = {
+                    exam: list(value) for exam, value in state.items()
+                }
+                best_metrics = current_metrics.copy()
+
+            if best_metrics["cost"] == 0:
+                reason = "zero_cost"
+
+    else:
+        step = 0
+
+        while reason is None:
+            current_temperature = temperature * (alpha ** step)
+
+            if current_temperature < min_temperature:
+                reason = "temperature"
+                break
+
+            if stats["objective_evaluations"] >= max_evaluations:
+                reason = "evaluation_budget"
+                break
+
+            before = {
+                exam: list(value) for exam, value in state.items()
+            }
+
+            candidate_state = choose_neighbor(instance, state, rng)
+
+            if candidate_state is None:
+                reason = "no_neighbors"
+                break
+
+            u = rng.random()
+
+            changed_exam = next(
+                exam for exam in exam_ids
+                if candidate_state[exam] != state[exam]
+            )
+
+            candidate_metrics = evaluate_move(
+                instance,
+                state,
+                changed_exam,
+                candidate_state[changed_exam],
+                current_metrics
+            )
+
+            stats["objective_evaluations"] += 1
+
+            delta = candidate_metrics["cost"] - current_metrics["cost"]
+
+            accepted = accept_move(
+                delta, current_temperature, u
+            )
+
+            if trace_enabled:
+                trace.append({
+                    "event": "proposal",
+                    "step": step,
+                    "before": before,
+                    "candidate": {
+                        exam: list(value)
+                        for exam, value in candidate_state.items()
+                    },
+                    "delta": delta,
+                    "temperature": current_temperature,
+                    "u": u,
+                    "accepted": accepted,
+                    "evaluations": stats["objective_evaluations"]
+                })
+
+            if candidate_metrics["cost"] < best_metrics["cost"]:
+                best_state = {
+                    exam: list(value)
+                    for exam, value in candidate_state.items()
+                }
+                best_metrics = candidate_metrics.copy()
+
+            if accepted:
+                state = candidate_state
+                current_metrics = candidate_metrics
+                stats["accepted_moves"] += 1
+
+                if delta > 0:
+                    stats["accepted_worse"] += 1
+
+            stats["iterations"] += 1
+            step += 1
+
+            if best_metrics["cost"] == 0:
+                reason = "zero_cost"
+
+    return {
+        "status": "SOLVED" if best_metrics["hard_violations"] == 0 else "STOPPED",
+        "assignment": best_state,
+        "reason": reason,
+        "metrics": best_metrics,
+        "stats": stats,
+        "trace": trace
+    }
+
 
 
 def repair_sequence(instance, closure_batches, config=None):
