@@ -1,3 +1,5 @@
+
+
 """Implement the TODO functions for Project 2 using the Python standard library.
 
 Keep the public function names and signatures. See support/API.md for the
@@ -7,6 +9,7 @@ from __future__ import annotations
 
 
 # === MODEL (SHARED) ===
+import math
 
 
 def build_domains(instance):
@@ -292,17 +295,42 @@ def hill_step(instance, state):
     }
 
 
+
 def choose_neighbor(instance, state, rng):
-    """Sample a neighbor uniformly, or return None when there are no neighbors."""
-    # TODO (MEMBER 2): Implement uniform neighbor sampling.
-    raise NotImplementedError('تابع choose_neighbor را در submission.py تکمیل کنید.')
+    domains = build_domains(instance)
+    neighbors = []
+
+    for exam in state:
+        for value in domains[exam]:
+            if value != state[exam]:
+                neighbors.append((exam, value))
+
+    if not neighbors:
+        return None
+
+    exam, value = neighbors[rng.randrange(len(neighbors))]
+
+    new_state = {
+        key: list(item) for key, item in state.items()
+    }
+    new_state[exam] = list(value)
+
+    return new_state
+
+
 
 
 def accept_move(delta, temperature, u):
-    """Return a bool. Use a positive, finite temperature and u in [0, 1)."""
-    # TODO (MEMBER 2): Implement simulated-annealing acceptance.
-    raise NotImplementedError('تابع accept_move را در submission.py تکمیل کنید.')
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("Invalid temperature")
 
+    if not math.isfinite(u) or not 0 <= u < 1:
+        raise ValueError("Invalid random value")
+
+    if delta <= 0:
+        return True
+
+    return u < math.exp(-delta / temperature)
 
 def _solve_local(instance, method, config=None):
     """Run one of the local-search methods."""
