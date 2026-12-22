@@ -170,8 +170,30 @@ def evaluate(instance, assignment):
 
 def select_mrv(instance, assignment, domains):
     """Return the next exam ID, or None when all exams are assigned."""
-    # TODO (MEMBER 1): Implement MRV variable selection.
-    raise NotImplementedError('تابع select_mrv را در submission.py تکمیل کنید.')
+    assigned = list(assignment.items())
+    best_exam = None
+    best_count = None
+
+    for exam in instance.get("exams", []):
+        eid = exam["id"]
+        if eid in assignment:
+            continue
+
+        count = 0
+        for value in domains.get(eid, []):
+            compatible = True
+            for other_id, other_value in assigned:
+                if pair_conflicts(instance, eid, value, other_id, other_value):
+                    compatible = False
+                    break
+            if compatible:
+                count += 1
+
+        if best_count is None or count < best_count:
+            best_exam = eid
+            best_count = count
+
+    return best_exam
 
 
 def forward_check(instance, assignment, domains, assigned_exam):
