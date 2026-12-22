@@ -198,8 +198,27 @@ def select_mrv(instance, assignment, domains):
 
 def forward_check(instance, assignment, domains, assigned_exam):
     """Return pruned domains, or None if a domain is empty."""
-    # TODO (MEMBER 1): Implement forward checking on a copy of domains.
-    raise NotImplementedError('تابع forward_check را در submission.py تکمیل کنید.')
+    chosen = assignment[assigned_exam]
+
+    new_domains = {
+        eid: [list(value) for value in values]
+        for eid, values in domains.items()
+    }
+    new_domains[assigned_exam] = [list(chosen)]
+
+    for eid in list(new_domains.keys()):
+        if eid == assigned_exam or eid in assignment:
+            continue
+        kept = []
+        for value in new_domains[eid]:
+            if pair_conflicts(instance, assigned_exam, chosen, eid, value):
+                continue
+            kept.append(value)
+        if not kept:
+            return None
+        new_domains[eid] = kept
+
+    return new_domains
 
 
 def ac3(instance, domains):
