@@ -227,10 +227,194 @@ def ac3(instance, domains):
     raise NotImplementedError('تابع ac3 را در submission.py تکمیل کنید.')
 
 
+_CSP_IMPLEMENTED = {"bt", "bt_mrv"}
+_CSP_PENDING = {"bt_fc", "bt_mrv_fc", "bt_mrv_fc_ac3"}
+
+
+def _copy_domains(domains):
+    """Independent copy of a domains mapping (identical to build_domains)."""
+    return {eid: [list(value) for value in values]
+            for eid, values in domains.items()}
+
+
+def _copy_assignment(assignment):
+    """Independent copy of an assignment mapping."""
+    return {eid: list(value) for eid, value in assignment.items()}
+
+
+def _mrv_exam(instance, assignment, domains, stats):
+    """Same choice as select_mrv, while counting its pair checks."""
+    assigned = list(assignment.items())
+    best_exam = None
+    best_count = None
+
+    for exam in instance.get("exams", []):
+        eid = exam["id"]
+        if eid in assignment:
+            continue
+
+        count = 0
+        for value in domains.get(eid, []):
+            compatible = True
+            for other_id, other_value in assigned:
+                stats["constraint_checks"] += 1
+                if pair_conflicts(instance, eid, value, other_id, other_value):
+                    compatible = False
+                    break
+            if compatible:
+                count += 1
+
+        if best_count is None or count < best_count:
+            best_exam = eid
+            best_count = count
+
+    return best_exam
+
+
+def _csp_stats():
+    return {
+        "nodes": 0,
+        "backtracks": 0,
+        "constraint_checks": 0,
+        "pruned_values": 0,
+        "objective_evaluations": 0,
+        "accepted_moves": 0,
+        "accepted_worse": 0,
+        "iterations": 0,
+        "ac3_pruned_values": 0,
+    }
+
+
 def _solve_csp(instance, method, config=None):
     """Run one of the CSP backtracking methods."""
-    # TODO (MEMBER 1): Implement bt, bt_mrv, bt_fc, bt_mrv_fc, bt_mrv_fc_ac3.
-    raise NotImplementedError('تابع _solve_csp را در submission.py تکمیل کنید.')
+    config = config or {}
+
+    if method not in _CSP_IMPLEMENTED and method not in _CSP_PENDING:
+        raise ValueError(f"روش نامعتبر: {method!r}")
+    if method not in _CSP_IMPLEMENTED:
+        raise NotImplementedError(
+            f"روش {method!r} هنوز پیاده‌سازی نشده است.")
+
+    max_nodes = config.get("max_nodes", 100000)
+    trace_enabled = bool(config.get("trace", False))
+    if type(max_nodes) is not int or max_nodes <= 0:
+        raise ValueError("max_nodes باید عدد صحیح مثبت باشد.")
+
+    stats = _csp_stats()
+    trace = []
+    exam_ids = [exam["id"] for exam in instance.get("exams", [])]
+    domains = build_domains(instance)
+
+    # Empty initial domain ends the run before any node or event exists.
+    if any(not domains.get(eid, []) for eid in exam_ids):
+        return {
+            "status": "UNSAT",
+            "assignment": None,
+            "reason": "empty_domain",
+            "metrics": None,
+            "stats": stats,
+            "trace": trace,
+        }
+
+    use_mrv = method == "bt_mrv"
+    stop_budget = [False]
+
+    def pick_exam(assignment):
+        if use_mrv:
+            return _mrv_exam(instance, assignment, domains, stats)
+        for eid in exam_ids:
+            if eid not in assignment:
+                return eid
+        return None
+
+    def backtrack(assignment):
+        stats["nodes"] += 1
+        exam = pick_exam(assignment)
+
+        if exam is None:
+            return _copy_assignment(assignment)
+
+        if trace_enabled:
+            trace.append({
+                "event": "select",
+                "assignment": _copy_assignment(assignment),
+                "domains": _copy_domains(domains),
+                "exam": exam,
+            })
+
+        for value in domains.get(exam, []):
+            compatible = True
+            for other_id, other_value in assignment.items():
+                stats["constraint_checks"] += 1
+                if pair_conflicts(instance, exam, value, other_id, other_value):
+                    compatible = False
+                    break
+            if not compatible:
+                continue
+
+            assignment[exam] = list(value)
+            if trace_enabled:
+                trace.append({
+                    "event": "assign",
+                    "exam": exam,
+                    "value": list(value),
+                })
+
+            if stats["nodes"] >= max_nodes:
+                # No budget left for the child call: stop, not a backtrack.
+                stop_budget[0] = True
+                del assignment[exam]
+                if trace_enabled:
+                    trace.append({"event": "undo", "exam": exam})
+                return None
+
+            solution = backtrack(assignment)
+            if solution is not None:
+                return solution
+            if stop_budget[0]:
+                del assignment[exam]
+                if trace_enabled:
+                    trace.append({"event": "undo", "exam": exam})
+                return None
+
+            del assignment[exam]
+            if trace_enabled:
+                trace.append({"event": "undo", "exam": exam})
+
+        stats["backtracks"] += 1
+        return None
+
+    assignment = {}
+    solution = backtrack(assignment)
+
+    if solution is not None:
+        return {
+            "status": "SOLVED",
+            "assignment": solution,
+            "reason": "feasible",
+            "metrics": evaluate(instance, solution),
+            "stats": stats,
+            "trace": trace,
+        }
+
+    if stop_budget[0]:
+        return {
+            "status": "STOPPED",
+            "assignment": None,
+            "reason": "node_budget",
+            "metrics": None,
+            "stats": stats,
+            "trace": trace,
+        }
+
+    return {
+        "status": "UNSAT",
+        "assignment": None,
+        "reason": "exhausted",
+        "metrics": None,
+        "stats": stats,
+        "trace": trace,
+    }
 
 
 # === LOCAL SEARCH & SEQUENCE SECTION (MEMBER 2) ===
