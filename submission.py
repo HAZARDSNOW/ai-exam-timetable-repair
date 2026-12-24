@@ -227,8 +227,8 @@ def ac3(instance, domains):
     raise NotImplementedError('تابع ac3 را در submission.py تکمیل کنید.')
 
 
-_CSP_IMPLEMENTED = {"bt", "bt_mrv"}
-_CSP_PENDING = {"bt_fc", "bt_mrv_fc", "bt_mrv_fc_ac3"}
+_CSP_IMPLEMENTED = {"bt", "bt_mrv", "bt_fc", "bt_mrv_fc"}
+_CSP_PENDING = {"bt_mrv_fc_ac3"}
 
 
 def _copy_domains(domains):
@@ -269,6 +269,30 @@ def _mrv_exam(instance, assignment, domains, stats):
             best_count = count
 
     return best_exam
+
+
+def _forward_check_counted(instance, assignment, domains, assigned_exam, stats):
+    """Forward check on a fresh copy, counting pruned values and pair checks."""
+    chosen = assignment[assigned_exam]
+    new_domains = _copy_domains(domains)
+    new_domains[assigned_exam] = [list(chosen)]
+    pruned = 0
+
+    for eid in list(new_domains.keys()):
+        if eid == assigned_exam or eid in assignment:
+            continue
+        kept = []
+        for value in new_domains[eid]:
+            stats["constraint_checks"] += 1
+            if pair_conflicts(instance, assigned_exam, chosen, eid, value):
+                pruned += 1
+                continue
+            kept.append(value)
+        if not kept:
+            return None, pruned
+        new_domains[eid] = kept
+
+    return new_domains, pruned
 
 
 def _csp_stats():
@@ -316,20 +340,21 @@ def _solve_csp(instance, method, config=None):
             "trace": trace,
         }
 
-    use_mrv = method == "bt_mrv"
+    use_mrv = method in ("bt_mrv", "bt_mrv_fc")
+    use_fc = method in ("bt_fc", "bt_mrv_fc")
     stop_budget = [False]
 
-    def pick_exam(assignment):
+    def pick_exam(assignment, active_domains):
         if use_mrv:
-            return _mrv_exam(instance, assignment, domains, stats)
+            return _mrv_exam(instance, assignment, active_domains, stats)
         for eid in exam_ids:
             if eid not in assignment:
                 return eid
         return None
 
-    def backtrack(assignment):
+    def backtrack(assignment, active_domains):
         stats["nodes"] += 1
-        exam = pick_exam(assignment)
+        exam = pick_exam(assignment, active_domains)
 
         if exam is None:
             return _copy_assignment(assignment)
@@ -338,11 +363,11 @@ def _solve_csp(instance, method, config=None):
             trace.append({
                 "event": "select",
                 "assignment": _copy_assignment(assignment),
-                "domains": _copy_domains(domains),
+                "domains": _copy_domains(active_domains),
                 "exam": exam,
             })
 
-        for value in domains.get(exam, []):
+        for value in active_domains.get(exam, []):
             compatible = True
             for other_id, other_value in assignment.items():
                 stats["constraint_checks"] += 1
@@ -360,6 +385,28 @@ def _solve_csp(instance, method, config=None):
                     "value": list(value),
                 })
 
+            child_domains = active_domains
+            if use_fc:
+                before = _copy_domains(active_domains)
+                checked, pruned = _forward_check_counted(
+                    instance, assignment, active_domains, exam, stats)
+                stats["pruned_values"] += pruned
+                if trace_enabled:
+                    trace.append({
+                        "event": "forward_check",
+                        "exam": exam,
+                        "assignment": _copy_assignment(assignment),
+                        "before": before,
+                        "after": (None if checked is None
+                                  else _copy_domains(checked)),
+                    })
+                if checked is None:
+                    del assignment[exam]
+                    if trace_enabled:
+                        trace.append({"event": "undo", "exam": exam})
+                    continue
+                child_domains = checked
+
             if stats["nodes"] >= max_nodes:
                 # No budget left for the child call: stop, not a backtrack.
                 stop_budget[0] = True
@@ -368,7 +415,7 @@ def _solve_csp(instance, method, config=None):
                     trace.append({"event": "undo", "exam": exam})
                 return None
 
-            solution = backtrack(assignment)
+            solution = backtrack(assignment, child_domains)
             if solution is not None:
                 return solution
             if stop_budget[0]:
@@ -385,7 +432,7 @@ def _solve_csp(instance, method, config=None):
         return None
 
     assignment = {}
-    solution = backtrack(assignment)
+    solution = backtrack(assignment, domains)
 
     if solution is not None:
         return {
