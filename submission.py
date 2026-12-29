@@ -11,6 +11,7 @@ from __future__ import annotations
 # === MODEL (SHARED) ===
 import math
 import random
+from collections import deque
 
 def build_domains(instance):
     """Return each exam's domain in the required format and order."""
@@ -223,12 +224,50 @@ def forward_check(instance, assignment, domains, assigned_exam):
 
 def ac3(instance, domains):
     """Bonus: Return arc-consistent domains or None if a domain becomes empty."""
-    # TODO (MEMBER 1, bonus): Implement AC-3.
-    raise NotImplementedError('تابع ac3 را در submission.py تکمیل کنید.')
+    result = {eid: [list(value) for value in values]
+              for eid, values in domains.items()}
+
+    exam_ids = [exam["id"] for exam in instance.get("exams", [])]
+    for eid in result:
+        if eid not in exam_ids:
+            exam_ids.append(eid)
+
+    if any(not result.get(eid, []) for eid in exam_ids):
+        return None
+
+    queue = deque()
+    for xi in exam_ids:
+        for xj in exam_ids:
+            if xi != xj:
+                queue.append((xi, xj))
+
+    while queue:
+        xi, xj = queue.popleft()
+        removed = False
+        kept = []
+        for value in result.get(xi, []):
+            supported = False
+            for other in result.get(xj, []):
+                if not pair_conflicts(instance, xi, value, xj, other):
+                    supported = True
+                    break
+            if supported:
+                kept.append(value)
+            else:
+                removed = True
+        if removed:
+            result[xi] = kept
+            if not kept:
+                return None
+            for xk in exam_ids:
+                if xk != xi and xk != xj:
+                    queue.append((xk, xi))
+
+    return result
 
 
-_CSP_IMPLEMENTED = {"bt", "bt_mrv", "bt_fc", "bt_mrv_fc"}
-_CSP_PENDING = {"bt_mrv_fc_ac3"}
+_CSP_IMPLEMENTED = {"bt", "bt_mrv", "bt_fc", "bt_mrv_fc", "bt_mrv_fc_ac3"}
+_CSP_PENDING = set()
 
 
 def _copy_domains(domains):
@@ -340,8 +379,32 @@ def _solve_csp(instance, method, config=None):
             "trace": trace,
         }
 
-    use_mrv = method in ("bt_mrv", "bt_mrv_fc")
-    use_fc = method in ("bt_fc", "bt_mrv_fc")
+    if method == "bt_mrv_fc_ac3":
+        before = _copy_domains(domains)
+        refined = ac3(instance, domains)
+        if trace_enabled:
+            trace.append({
+                "event": "ac3",
+                "before": before,
+                "after": None if refined is None else _copy_domains(refined),
+            })
+        if refined is None:
+            return {
+                "status": "UNSAT",
+                "assignment": None,
+                "reason": "ac3_inconsistent",
+                "metrics": None,
+                "stats": stats,
+                "trace": trace,
+            }
+        stats["ac3_pruned_values"] = sum(
+            len(before[eid]) - len(refined.get(eid, []))
+            for eid in before
+        )
+        domains = refined
+
+    use_mrv = method in ("bt_mrv", "bt_mrv_fc", "bt_mrv_fc_ac3")
+    use_fc = method in ("bt_fc", "bt_mrv_fc", "bt_mrv_fc_ac3")
     stop_budget = [False]
 
     def pick_exam(assignment, active_domains):
