@@ -531,14 +531,18 @@ def _solve_csp(instance, method, config=None):
 
 
 
-def evaluate_move(instance, state, exam, new_value, current_metrics):
 
+def evaluate_move(instance, state, exam, new_value, current_metrics):
     domains = build_domains(instance)
 
     if exam not in state:
         raise ValueError("Exam does not exist in state.")
 
-    if exam not in domains or new_value not in domains[exam]:
+    if (not isinstance(new_value, list)
+            or len(new_value) != 2
+            or type(new_value[0]) is not int
+            or not isinstance(new_value[1], str)
+            or new_value not in domains.get(exam, [])):
         raise ValueError("Invalid new value.")
 
     old_value = state[exam]
@@ -552,21 +556,15 @@ def evaluate_move(instance, state, exam, new_value, current_metrics):
 
         old_conflicts += len(
             pair_conflicts(
-                instance,
-                exam,
-                old_value,
-                other_exam,
-                state[other_exam]
+                instance, exam, old_value,
+                other_exam, state[other_exam]
             )
         )
 
         new_conflicts += len(
             pair_conflicts(
-                instance,
-                exam,
-                new_value,
-                other_exam,
-                state[other_exam]
+                instance, exam, new_value,
+                other_exam, state[other_exam]
             )
         )
 
@@ -576,10 +574,22 @@ def evaluate_move(instance, state, exam, new_value, current_metrics):
         + new_conflicts
     )
 
-    original = instance["original_schedule"]
+    original = instance.get("original_schedule") or {}
+    original_value = original.get(exam)
 
-    old_changed = old_value != original[exam]
-    new_changed = new_value != original[exam]
+    old_changed = (
+        not isinstance(original_value, (list, tuple))
+        or len(original_value) < 2
+        or old_value[0] != original_value[0]
+        or old_value[1] != original_value[1]
+    )
+
+    new_changed = (
+        not isinstance(original_value, (list, tuple))
+        or len(original_value) < 2
+        or new_value[0] != original_value[0]
+        or new_value[1] != original_value[1]
+    )
 
     changed_exams = (
         current_metrics["changed_exams"]
@@ -587,7 +597,7 @@ def evaluate_move(instance, state, exam, new_value, current_metrics):
         + int(new_changed)
     )
 
-    n = len(state)
+    n = len(instance["exams"])
     cost = (n + 1) * hard_violations + changed_exams
 
     return {
@@ -605,7 +615,9 @@ def hill_step(instance, state):
     best_state = None
     best_metrics = current_metrics
 
-    for exam in state:
+    for exam_info in instance["exams"]:
+        exam = exam_info["id"]
+
         for value in domains[exam]:
             if value == state[exam]:
                 continue
@@ -631,11 +643,15 @@ def hill_step(instance, state):
 
 
 
+
+
 def choose_neighbor(instance, state, rng):
     domains = build_domains(instance)
     neighbors = []
 
-    for exam in state:
+    for exam_info in instance["exams"]:
+        exam = exam_info["id"]
+
         for value in domains[exam]:
             if value != state[exam]:
                 neighbors.append((exam, value))
@@ -655,17 +671,26 @@ def choose_neighbor(instance, state, rng):
 
 
 
+
+
 def accept_move(delta, temperature, u):
-    if not math.isfinite(temperature) or temperature <= 0:
+    if (isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or not math.isfinite(temperature)
+            or temperature <= 0):
         raise ValueError("Invalid temperature")
 
-    if not math.isfinite(u) or not 0 <= u < 1:
+    if (isinstance(u, bool)
+            or not isinstance(u, (int, float))
+            or not math.isfinite(u)
+            or not 0 <= u < 1):
         raise ValueError("Invalid random value")
 
     if delta <= 0:
         return True
 
     return u < math.exp(-delta / temperature)
+
 
 def _solve_local(instance, method, config=None):
     config = config or {}
