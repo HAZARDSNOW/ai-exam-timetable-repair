@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import random
 from collections import deque
+import copy
 
 def build_domains(instance):
     """Return each exam's domain in the required format and order."""
@@ -635,11 +636,7 @@ def hill_step(instance, state):
 
     if best_state is None:
         return None
-
-    return {
-        "state": best_state,
-        "metrics": best_metrics
-    }
+    return best_state
 
 
 
@@ -748,7 +745,7 @@ def _solve_local(instance, method, config=None):
             "trace": trace
         }
 
-    if "initial_assignment" in config:
+    if config.get("initial_assignment") is not None:
         state = {
             exam: list(value)
             for exam, value in config["initial_assignment"].items()
@@ -945,15 +942,126 @@ def _solve_local(instance, method, config=None):
     }
 
 
-
 def repair_sequence(instance, closure_batches, config=None):
-    """Repair the initial closure and then each additional batch in order.
+    config = copy.deepcopy(config or {})
 
-    Call solve for each stage. Use the last successful timetable as the
-    reference for counting changes in the next stage.
-    """
-    # TODO (MEMBER 2): Implement successive repair.
-    raise NotImplementedError('تابع repair_sequence را در submission.py تکمیل کنید.')
+    seed = config.get("seed", 0)
+    if type(seed) is not int:
+        raise ValueError("seed باید عدد صحیح باشد.")
+
+    config.pop("initial_assignment", None)
+
+    all_closures = copy.deepcopy(instance.get("closures", []))
+    before = copy.deepcopy(instance.get("original_schedule", {}))
+
+    stages = []
+    completed_stages = 0
+    final_assignment = copy.deepcopy(before)
+
+    for index in range(len(closure_batches) + 1):
+        if index > 0:
+            all_closures.extend(
+                copy.deepcopy(closure_batches[index - 1])
+            )
+
+        stage_instance = copy.deepcopy(instance)
+        stage_instance["closures"] = copy.deepcopy(all_closures)
+        stage_instance["original_schedule"] = copy.deepcopy(before)
+
+        stage_config = copy.deepcopy(config)
+        stage_config["seed"] = seed + index
+
+        baseline = solve(
+            stage_instance,
+            "bt_mrv_fc",
+            stage_config
+        )
+
+        if baseline["status"] != "SOLVED":
+            stages.append({
+                "index": index,
+                "before": copy.deepcopy(before),
+                "closures": copy.deepcopy(all_closures),
+                "baseline": copy.deepcopy(baseline),
+                "hill_climbing": None,
+                "simulated_annealing": None,
+                "selected_method": None,
+                "assignment": None,
+                "metrics": None,
+                "status": baseline["status"]
+            })
+
+            return {
+                "status": baseline["status"],
+                "completed_stages": completed_stages,
+                "final_assignment": final_assignment,
+                "stages": stages
+            }
+
+        initial_assignment = copy.deepcopy(baseline["assignment"])
+
+        local_config = copy.deepcopy(stage_config)
+        local_config["initial_assignment"] = copy.deepcopy(
+            initial_assignment
+        )
+
+        hill_result = solve(
+            stage_instance,
+            "hill_climbing",
+            copy.deepcopy(local_config)
+        )
+
+        sa_result = solve(
+            stage_instance,
+            "simulated_annealing",
+            copy.deepcopy(local_config)
+        )
+
+        candidates = [
+            ("bt_mrv_fc", baseline),
+            ("hill_climbing", hill_result),
+            ("simulated_annealing", sa_result)
+        ]
+
+        selected_method = None
+        selected_result = None
+
+        for method, result in candidates:
+            if result["status"] != "SOLVED":
+                continue
+
+            if (selected_result is None
+                    or result["metrics"]["cost"]
+                    < selected_result["metrics"]["cost"]):
+                selected_method = method
+                selected_result = result
+
+        assignment = copy.deepcopy(selected_result["assignment"])
+        metrics = copy.deepcopy(selected_result["metrics"])
+
+        stages.append({
+            "index": index,
+            "before": copy.deepcopy(before),
+            "closures": copy.deepcopy(all_closures),
+            "baseline": copy.deepcopy(baseline),
+            "hill_climbing": copy.deepcopy(hill_result),
+            "simulated_annealing": copy.deepcopy(sa_result),
+            "selected_method": selected_method,
+            "assignment": copy.deepcopy(assignment),
+            "metrics": copy.deepcopy(metrics),
+            "status": "SOLVED"
+        })
+
+        before = copy.deepcopy(assignment)
+        final_assignment = copy.deepcopy(assignment)
+        completed_stages += 1
+
+    return {
+        "status": "SOLVED",
+        "completed_stages": completed_stages,
+        "final_assignment": final_assignment,
+        "stages": stages
+    }
 
 
 # === SOLVE DISPATCHER ===
